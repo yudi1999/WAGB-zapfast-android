@@ -330,6 +330,9 @@ impl ZapFastEngine {
                                         .unwrap_or(0) as i64;
                                     let unread = conv.unread_count.unwrap_or(0) as i64;
                                     store_hist.upsert_chat_meta(&jid, title, last_ts, unread);
+                                    if !title.is_empty() && !jid.ends_with("@g.us") {
+                                        store_hist.upsert_contact_name(&jid, title);
+                                    }
 
                                     for item in conv.messages.iter().rev().take(25).rev() {
                                         let Some(wmsg) = item.message.as_option() else {
@@ -387,6 +390,20 @@ impl ZapFastEngine {
                                             media_path: None,
                                         };
                                         let _ = store_hist.upsert_message(&rec);
+                                    }
+                                }
+                                if let Ok(remainder) = stream.remainder() {
+                                    for entry in &remainder.phone_number_to_lid_mappings {
+                                        if let (Some(lid), Some(pn)) = (&entry.lid_jid, &entry.pn_jid) {
+                                            store_hist.learn_lid_pair(lid, pn);
+                                        }
+                                    }
+                                    for entry in &remainder.pushnames {
+                                        if let (Some(id), Some(name)) = (&entry.id, &entry.pushname) {
+                                            if !name.trim().is_empty() {
+                                                store_hist.upsert_contact_name(id, name);
+                                            }
+                                        }
                                     }
                                 }
                             })
