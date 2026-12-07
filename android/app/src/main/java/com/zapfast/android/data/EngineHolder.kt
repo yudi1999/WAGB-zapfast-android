@@ -14,6 +14,7 @@ import uniffi.zapfast_core.ChatSummary
 import uniffi.zapfast_core.EngineCallback
 import uniffi.zapfast_core.PrivacyConfig
 import uniffi.zapfast_core.QuickReplyItem
+import uniffi.zapfast_core.ScheduledMessageItem
 import uniffi.zapfast_core.StatusItem
 import uniffi.zapfast_core.ZapFastEngine
 import java.net.HttpURLConnection
@@ -44,6 +45,9 @@ object EngineHolder : EngineCallback {
 
     private val _statuses = MutableStateFlow<List<StatusItem>>(emptyList())
     val statuses: StateFlow<List<StatusItem>> = _statuses
+
+    private val _scheduledMessages = MutableStateFlow<List<ScheduledMessageItem>>(emptyList())
+    val scheduledMessages: StateFlow<List<ScheduledMessageItem>> = _scheduledMessages
 
     private val _quickReplies = MutableStateFlow<List<QuickReplyItem>>(emptyList())
     val quickReplies: StateFlow<List<QuickReplyItem>> = _quickReplies
@@ -170,6 +174,42 @@ object EngineHolder : EngineCallback {
             }
             withContext(Dispatchers.Main) { onResult(result) }
         }
+    }
+
+    fun setChatPinned(chatJid: String, pinned: Boolean) {
+        engine?.setChatPinned(chatJid, pinned)
+        _chats.value = engine?.getChats().orEmpty()
+    }
+
+    fun setChatArchived(chatJid: String, archived: Boolean) {
+        engine?.setChatArchived(chatJid, archived)
+        _chats.value = engine?.getChats().orEmpty()
+    }
+
+    fun refreshScheduledMessages() {
+        _scheduledMessages.value = engine?.listScheduledMessages().orEmpty()
+    }
+
+    fun addScheduledMessage(chatJid: String, body: String, delayMinutes: Long) {
+        engine?.addScheduledMessage(chatJid, body, delayMinutes)
+        refreshScheduledMessages()
+    }
+
+    fun deleteScheduledMessage(id: Long) {
+        engine?.deleteScheduledMessage(id)
+        refreshScheduledMessages()
+    }
+
+    fun sendReply(chatJid: String, text: String, quoteId: String, quoteSender: String, quoteBody: String) {
+        engine?.sendReply(chatJid, text, quoteId, quoteSender, quoteBody)
+    }
+
+    fun sendReaction(chatJid: String, msgId: String, fromMe: Boolean, emoji: String) {
+        engine?.sendReaction(chatJid, msgId, fromMe, emoji)
+    }
+
+    fun sendBroadcast(chatJids: List<String>, text: String) {
+        engine?.sendBroadcast(chatJids, text)
     }
 
     override fun onQrCode(qr: String) {

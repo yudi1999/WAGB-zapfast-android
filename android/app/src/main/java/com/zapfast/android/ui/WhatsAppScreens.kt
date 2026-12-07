@@ -13,12 +13,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -226,6 +228,7 @@ fun ChatRoomScreen(
     var selectedMsg by remember { mutableStateOf<ChatMessage?>(null) }
     var translatedText by remember { mutableStateOf<Pair<String, String>?>(null) }
     var forwardMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
     val clipboard = LocalClipboardManager.current
 
     Column(
@@ -255,6 +258,13 @@ fun ChatRoomScreen(
                 }
             },
             actions = {
+                IconButton(onClick = { EngineHolder.updatePrivacy(privacy.copy(screenBlur = !privacy.screenBlur)) }) {
+                    Icon(
+                        Icons.Default.BlurOn,
+                        contentDescription = "Blur",
+                        tint = if (privacy.screenBlur) WaColors.WaGreen else WaColors.TextSecondary
+                    )
+                }
                 if (privacy.ghostMode) {
                     Icon(Icons.Default.VisibilityOff, contentDescription = "Ghost", tint = WaColors.Crimson, modifier = Modifier.padding(end = 12.dp).size(20.dp))
                 }
@@ -304,7 +314,12 @@ fun ChatRoomScreen(
                                 Text("🚫 Dihapus pengirim (Anti-Delete)", color = Color(0xFFFF8A80), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.height(2.dp))
                             }
-                            Text(msg.body, color = WaColors.TextPrimary, fontSize = 15.sp)
+                            Text(
+                                msg.body,
+                                color = WaColors.TextPrimary,
+                                fontSize = 15.sp,
+                                modifier = if (privacy.screenBlur) Modifier.blur(10.dp) else Modifier
+                            )
 
                             if (translatedText?.first == msg.id) {
                                 Spacer(Modifier.height(6.dp))
@@ -355,6 +370,35 @@ fun ChatRoomScreen(
             }
         }
 
+        replyingTo?.let { q ->
+            Surface(color = WaColors.TopBar, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(34.dp)
+                            .background(WaColors.WaGreen, RoundedCornerShape(2.dp))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (q.isFromMe) "Saya" else q.senderName.ifBlank { q.senderJid.substringBefore("@") },
+                            color = WaColors.WaGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(q.body, color = WaColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { replyingTo = null }) {
+                        Icon(Icons.Default.Close, contentDescription = "Batal", tint = WaColors.TextSecondary)
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -399,7 +443,13 @@ fun ChatRoomScreen(
             Spacer(Modifier.width(8.dp))
             FloatingActionButton(
                 onClick = {
-                    EngineHolder.sendText(chatJid, text)
+                    val q = replyingTo
+                    if (q != null) {
+                        EngineHolder.sendReply(chatJid, text, q.id, q.senderJid, q.body)
+                        replyingTo = null
+                    } else {
+                        EngineHolder.sendText(chatJid, text)
+                    }
                     text = ""
                 },
                 containerColor = WaColors.WaGreen,
@@ -418,6 +468,32 @@ fun ChatRoomScreen(
             title = { Text("Aksi Pesan", color = WaColors.TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        listOf("❤️", "👍", "😂", "😮", "😢", "🙏").forEach { emoji ->
+                            Text(
+                                emoji,
+                                fontSize = 22.sp,
+                                modifier = Modifier
+                                    .clickable {
+                                        EngineHolder.sendReaction(chatJid, msg.id, msg.isFromMe, emoji)
+                                        selectedMsg = null
+                                    }
+                                    .padding(4.dp)
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = WaColors.Divider)
+                    TextButton(onClick = {
+                        replyingTo = msg
+                        selectedMsg = null
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, tint = WaColors.WaGreen)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Balas (Quote)", color = WaColors.TextPrimary)
+                    }
                     TextButton(onClick = {
                         EngineHolder.translateText(msg.body) { res ->
                             translatedText = msg.id to res

@@ -8,8 +8,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,6 +26,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -127,9 +130,10 @@ fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
     val filteredChats = remember(chats, selectedFilter, searchQuery) {
         chats.filter { chat ->
             val matchFilter = when (selectedFilter) {
-                1 -> chat.unreadCount > 0
-                2 -> chat.jid.endsWith("@g.us")
-                else -> true
+                1 -> !chat.isArchived && chat.unreadCount > 0
+                2 -> !chat.isArchived && chat.jid.endsWith("@g.us")
+                3 -> chat.isArchived
+                else -> !chat.isArchived
             }
             val matchQuery = searchQuery.isBlank() ||
                 chat.title.contains(searchQuery, ignoreCase = true) ||
@@ -137,6 +141,7 @@ fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
             matchFilter && matchQuery
         }
     }
+    var longPressedChat by remember { mutableStateOf<ChatSummary?>(null) }
 
     Scaffold(
         containerColor = WaColors.BgDark,
@@ -175,6 +180,15 @@ fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
                         }
                     },
                     actions = {
+                        IconButton(onClick = {
+                            EngineHolder.updatePrivacy(privacy.copy(screenBlur = !privacy.screenBlur))
+                        }) {
+                            Icon(
+                                Icons.Default.BlurOn,
+                                contentDescription = "Screen Blur",
+                                tint = if (privacy.screenBlur) WaColors.WaGreen else WaColors.TextSecondary
+                            )
+                        }
                         IconButton(onClick = {
                             EngineHolder.updatePrivacy(privacy.copy(ghostMode = !privacy.ghostMode))
                         }) {
@@ -276,7 +290,7 @@ fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf("Semua", "Belum Dibaca", "Grup").forEachIndexed { idx, label ->
+                            listOf("Semua", "Belum Dibaca", "Grup", "Arsip").forEachIndexed { idx, label ->
                                 FilterChip(
                                     selected = selectedFilter == idx,
                                     onClick = { selectedFilter = idx },
@@ -302,27 +316,38 @@ fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { EngineHolder.openChat(chat.jid) }
+                                            .combinedClickable(
+                                                onClick = { EngineHolder.openChat(chat.jid) },
+                                                onLongClick = { longPressedChat = chat }
+                                            )
                                             .padding(horizontal = 14.dp, vertical = 11.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         ContactAvatar(title = chat.title, isGroup = chat.jid.endsWith("@g.us"), size = 50.dp)
                                         Spacer(Modifier.width(14.dp))
-                                        Column(Modifier.weight(1f)) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .then(if (privacy.screenBlur) Modifier.blur(10.dp) else Modifier)
+                                        ) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(
-                                                    text = chat.title,
-                                                    color = WaColors.TextPrimary,
-                                                    fontSize = 16.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
+                                                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                                    if (chat.isPinned) {
+                                                        Icon(Icons.Default.PushPin, contentDescription = null, tint = WaColors.WaGreen, modifier = Modifier.size(14.dp).padding(end = 4.dp))
+                                                    }
+                                                    Text(
+                                                        text = chat.title,
+                                                        color = WaColors.TextPrimary,
+                                                        fontSize = 16.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                                 Spacer(Modifier.width(8.dp))
                                                 Text(
                                                     text = formatTimeShort(chat.lastTimestamp),
@@ -408,6 +433,37 @@ fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
         }
     }
 
+    longPressedChat?.let { chat ->
+        AlertDialog(
+            onDismissRequest = { longPressedChat = null },
+            containerColor = WaColors.SurfaceCard,
+            title = { Text(chat.title, color = WaColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        EngineHolder.setChatPinned(chat.jid, !chat.isPinned)
+                        longPressedChat = null
+                    }) {
+                        Icon(Icons.Default.PushPin, contentDescription = null, tint = WaColors.WaGreen)
+                        Spacer(Modifier.width(10.dp))
+                        Text(if (chat.isPinned) "Lepas Sematan" else "Sematkan Chat (Pin)", color = WaColors.TextPrimary)
+                    }
+                    TextButton(onClick = {
+                        EngineHolder.setChatArchived(chat.jid, !chat.isArchived)
+                        longPressedChat = null
+                    }) {
+                        Icon(Icons.Default.Archive, contentDescription = null, tint = WaColors.WaGreen)
+                        Spacer(Modifier.width(10.dp))
+                        Text(if (chat.isArchived) "Keluarkan dari Arsip" else "Arsipkan Chat", color = WaColors.TextPrimary)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { longPressedChat = null }) { Text("Tutup", color = WaColors.TextSecondary) }
+            }
+        )
+    }
+
     if (showNewChatDialog) {
         AlertDialog(
             onDismissRequest = { showNewChatDialog = false },
@@ -443,12 +499,22 @@ fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
 fun GbToolsTab(onOpenPrivacy: () -> Unit) {
     val quickReplies by EngineHolder.quickReplies.collectAsState()
     val autoReplies by EngineHolder.autoReplies.collectAsState()
+    val scheduledMessages by EngineHolder.scheduledMessages.collectAsState()
+    val chats by EngineHolder.chats.collectAsState()
     val privacy by EngineHolder.privacy.collectAsState()
 
     var qrCodeKey by remember { mutableStateOf("") }
     var qrBody by remember { mutableStateOf("") }
     var arKey by remember { mutableStateOf("") }
     var arBody by remember { mutableStateOf("") }
+    var schedPhone by remember { mutableStateOf("") }
+    var schedBody by remember { mutableStateOf("") }
+    var schedMinutes by remember { mutableStateOf("5") }
+    var bcBody by remember { mutableStateOf("") }
+    var bcSelected by remember { mutableStateOf(setOf<String>()) }
+    var bcStatus by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) { EngineHolder.refreshScheduledMessages() }
 
     Column(
         modifier = Modifier
@@ -522,6 +588,72 @@ fun GbToolsTab(onOpenPrivacy: () -> Unit) {
             }
         }
 
+        Card(colors = CardDefaults.cardColors(containerColor = WaColors.SurfaceCard)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("⏰ Pesan Terjadwal (Scheduled)", color = WaColors.WaGreen, fontWeight = FontWeight.Bold)
+                OutlinedTextField(value = schedPhone, onValueChange = { schedPhone = it }, label = { Text("Nomor HP (08xxx / 628xxx)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = schedBody, onValueChange = { schedBody = it }, label = { Text("Isi Pesan Terjadwal") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = schedMinutes, onValueChange = { schedMinutes = it.filter(Char::isDigit) }, label = { Text("Kirim dalam (menit)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Button(
+                    onClick = {
+                        if (schedPhone.isNotBlank() && schedBody.isNotBlank()) {
+                            EngineHolder.addScheduledMessage(
+                                normalizePhoneToJid(schedPhone),
+                                schedBody,
+                                schedMinutes.toLongOrNull() ?: 5L
+                            )
+                            schedPhone = ""
+                            schedBody = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WaColors.WaGreen)
+                ) { Text("Jadwalkan Pesan", color = Color.Black) }
+                scheduledMessages.forEach { sm ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("${sm.chatJid.substringBefore("@")}: ${sm.body} (${formatTimeShort(sm.sendAt)})", color = WaColors.TextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { EngineHolder.deleteScheduledMessage(sm.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = WaColors.Crimson)
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = WaColors.SurfaceCard)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("📢 Broadcast Multi-Chat (${bcSelected.size} dipilih)", color = WaColors.WaGreen, fontWeight = FontWeight.Bold)
+                OutlinedTextField(value = bcBody, onValueChange = { bcBody = it }, label = { Text("Pesan Broadcast") }, modifier = Modifier.fillMaxWidth())
+                chats.take(15).forEach { c ->
+                    val checked = bcSelected.contains(c.jid)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                bcSelected = if (checked) bcSelected - c.jid else bcSelected + c.jid
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = {
+                            bcSelected = if (it) bcSelected + c.jid else bcSelected - c.jid
+                        })
+                        Text(c.title, color = WaColors.TextPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Button(
+                    onClick = {
+                        if (bcSelected.isNotEmpty() && bcBody.isNotBlank()) {
+                            EngineHolder.sendBroadcast(bcSelected.toList(), bcBody)
+                            bcStatus = "Mengirim ke ${bcSelected.size} chat (jeda aman 1.2 detik)..."
+                            bcBody = ""
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WaColors.WaGreen)
+                ) { Text("Kirim Broadcast", color = Color.Black) }
+                if (bcStatus.isNotEmpty()) Text(bcStatus, color = WaColors.WaGreen, fontSize = 12.sp)
+            }
+        }
+
         OutlinedButton(
             onClick = { EngineHolder.logout() },
             modifier = Modifier.fillMaxWidth()
@@ -569,6 +701,15 @@ fun PrivacySettingsScreen(pinManager: PinLockManager, onBack: () -> Unit) {
             }
             PrivacyToggle("Freeze Last Seen", "Bekukan status online/last seen", privacy.freezeLastSeen) {
                 EngineHolder.updatePrivacy(privacy.copy(freezeLastSeen = it))
+            }
+            PrivacyToggle("Read Receipt on Reply", "Centang biru terkirim hanya setelah membalas", privacy.readOnReply) {
+                EngineHolder.updatePrivacy(privacy.copy(readOnReply = it))
+            }
+            PrivacyToggle("Screen Blur", "Kaburkan nama & teks chat di tempat umum", privacy.screenBlur) {
+                EngineHolder.updatePrivacy(privacy.copy(screenBlur = it))
+            }
+            PrivacyToggle("Internal DND Mode", "Putuskan koneksi WA sementara (baca offline)", privacy.dndMode) {
+                EngineHolder.updatePrivacy(privacy.copy(dndMode = it))
             }
 
             HorizontalDivider(color = WaColors.Divider)

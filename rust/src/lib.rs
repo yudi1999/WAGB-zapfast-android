@@ -1,7 +1,8 @@
 mod db;
 
 use db::{
-    AutoReplyRule, ChatMessage, ChatSummary, LocalStore, PrivacyConfig, QuickReplyItem, StatusItem,
+    AutoReplyRule, ChatMessage, ChatSummary, LocalStore, PrivacyConfig, QuickReplyItem,
+    ScheduledMessageItem, StatusItem,
 };
 use log::{error, info};
 use std::collections::HashMap;
@@ -12,6 +13,7 @@ use wacore::history_sync::{HistorySyncStream, MAX_DECOMPRESSED};
 use wacore::proto_helpers::MessageExt;
 use wacore::store::DevicePropsOverride;
 use wacore::types::events::Event;
+use waproto::protobuf::MessageField;
 use waproto::whatsapp as wa;
 use waproto::whatsapp::device_props::PlatformType;
 use waproto::whatsapp::message::protocol_message::Type as ProtocolType;
@@ -180,14 +182,75 @@ impl ZapFastEngine {
 
             let cb_conn = cb_slot.clone();
             let client_conn = client_slot.clone();
+            let store_conn = store.clone();
             builder = builder.on_connected(move |client| {
                 let cb_conn = cb_conn.clone();
                 let client_conn = client_conn.clone();
+                let store_conn = store_conn.clone();
                 async move {
                     *client_conn.lock().unwrap() = Some(client.clone());
                     if let Some(cb) = cb_conn.lock().unwrap().as_ref() {
                         cb.on_connected("Terhubung".to_string());
                     }
+                    // Sinkronkan nama semua grup & kontak dari HP saat terhubung
+                    let client_sync = client.clone();
+                    let store_sync = store_conn.clone();
+                    let cb_sync = cb_conn.clone();
+                    tokio::spawn(async move {
+                        if let Ok(groups) = client_sync.groups().list_participating().await {
+                            for g in groups {
+                                store_sync.upsert_chat_meta(&g.id.to_string(), &g.subject, 0, 0);
+                            }
+                            if let Some(cb) = cb_sync.lock().unwrap().as_ref() {
+                                cb.on_message_update(String::new());
+                            }
+                        }
+                        let _ = client_sync
+                            .resync_app_state(
+                                [whatsapp_rust::WAPatchName::CriticalUnblockLow],
+                                whatsapp_rust::AppStateResyncMode::Snapshot,
+                            )
+                            .await;
+                    });
+                    // Scheduled Messages Loop (cek tiap 10 detik)
+                    let client_sched = client.clone();
+                    let store_sched = store_conn.clone();
+                    let cb_sched = cb_conn.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            let due = store_sched.pop_due_scheduled_messages(now);
+                            for item in due {
+                                if let Ok(jid) = item.chat_jid.parse::<Jid>() {
+                                    if let Ok(sent) = client_sched
+                                        .send_message(jid, wa::Message::text(&item.body))
+                                        .await
+                                    {
+                                        let rec = ChatMessage {
+                                            id: sent.message_id.to_string(),
+                                            chat_jid: item.chat_jid.clone(),
+                                            sender_jid: "me".to_string(),
+                                            sender_name: "Saya".to_string(),
+                                            body: item.body,
+                                            timestamp: now,
+                                            is_from_me: true,
+                                            is_deleted_by_sender: false,
+                                            is_view_once: false,
+                                            media_path: None,
+                                        };
+                                        let _ = store_sched.upsert_message(&rec);
+                                        if let Some(cb) = cb_sched.lock().unwrap().as_ref() {
+                                            cb.on_message_update(item.chat_jid);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
                 }
             });
 
@@ -481,8 +544,13 @@ impl ZapFastEngine {
 
                     if let Err(e) = store_msg.upsert_message(&record) {
                         error!("Failed to store message: {e}");
-                    } else if let Some(cb) = cb_msg.lock().unwrap().as_ref() {
-                        cb.on_message_update(chat_jid.clone());
+                    } else {
+                        if !is_from_me && !cfg.ghost_mode && cfg.read_on_reply {
+                            store_msg.add_pending_read(&chat_jid, &record.id);
+                        }
+                        if let Some(cb) = cb_msg.lock().unwrap().as_ref() {
+                            cb.on_message_update(chat_jid.clone());
+                        }
                     }
 
                     // 3. Auto-Reply (DM only, 5 min cooldown per chat)
@@ -548,7 +616,7 @@ impl ZapFastEngine {
         let chat_clone = chat_jid.clone();
 
         self.runtime.spawn(async move {
-            match client.send_message(jid, wa::Message::text(&text_clone)).await {
+            match client.send_message(jid.clone(), wa::Message::text(&text_clone)).await {
                 Ok(sent) => {
                     let record = ChatMessage {
                         id: sent.message_id.to_string(),
@@ -566,6 +634,14 @@ impl ZapFastEngine {
                         media_path: None,
                     };
                     let _ = store.upsert_message(&record);
+
+                    // Kirim pending read receipts jika Read on Reply aktif
+                    let pending = store.take_pending_reads(&chat_clone);
+                    if !pending.is_empty() {
+                        let refs: Vec<&str> = pending.iter().map(|s| s.as_str()).collect();
+                        let _ = client.mark_as_read(&jid, None, &refs).await;
+                    }
+
                     if let Some(cb) = cb_slot.lock().unwrap().as_ref() {
                         cb.on_message_update(chat_clone);
                     }
@@ -610,5 +686,143 @@ impl ZapFastEngine {
 
     pub fn list_auto_replies(&self) -> Vec<AutoReplyRule> {
         self.store.list_auto_replies()
+    }
+
+    pub fn set_chat_pinned(&self, chat_jid: String, pinned: bool) {
+        self.store.set_chat_pinned(&chat_jid, pinned);
+    }
+
+    pub fn set_chat_archived(&self, chat_jid: String, archived: bool) {
+        self.store.set_chat_archived(&chat_jid, archived);
+    }
+
+    pub fn add_scheduled_message(&self, chat_jid: String, body: String, delay_minutes: i64) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let send_at = now + (delay_minutes.max(1) * 60);
+        self.store.add_scheduled_message(&chat_jid, &body, send_at);
+    }
+
+    pub fn delete_scheduled_message(&self, id: i64) {
+        self.store.delete_scheduled_message(id);
+    }
+
+    pub fn list_scheduled_messages(&self) -> Vec<ScheduledMessageItem> {
+        self.store.list_scheduled_messages()
+    }
+
+    pub fn send_reply(
+        &self,
+        chat_jid: String,
+        text: String,
+        quote_id: String,
+        quote_sender: String,
+        quote_body: String,
+    ) -> bool {
+        let client_opt = self.client.lock().unwrap().clone();
+        let Some(client) = client_opt else {
+            return false;
+        };
+        let Ok(jid) = chat_jid.parse::<Jid>() else {
+            return false;
+        };
+        let store = self.store.clone();
+        let cb_slot = self.callback.clone();
+        self.runtime.spawn(async move {
+            let mut msg = wa::Message::text(&text);
+            let ctx = wa::ContextInfo {
+                stanza_id: Some(quote_id),
+                participant: Some(quote_sender),
+                quoted_message: MessageField::some(wa::Message::text(&quote_body)),
+                ..Default::default()
+            };
+            msg.set_context_info(ctx);
+            if let Ok(sent) = client.send_message(jid.clone(), msg).await {
+                let record = ChatMessage {
+                    id: sent.message_id.to_string(),
+                    chat_jid: chat_jid.clone(),
+                    sender_jid: "me".to_string(),
+                    sender_name: "Saya".to_string(),
+                    body: format!("↩️ {quote_body}\n{text}"),
+                    timestamp: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0),
+                    is_from_me: true,
+                    is_deleted_by_sender: false,
+                    is_view_once: false,
+                    media_path: None,
+                };
+                let _ = store.upsert_message(&record);
+                let pending = store.take_pending_reads(&chat_jid);
+                if !pending.is_empty() {
+                    let refs: Vec<&str> = pending.iter().map(|s| s.as_str()).collect();
+                    let _ = client.mark_as_read(&jid, None, &refs).await;
+                }
+                if let Some(cb) = cb_slot.lock().unwrap().as_ref() {
+                    cb.on_message_update(chat_jid);
+                }
+            }
+        });
+        true
+    }
+
+    pub fn send_reaction(&self, chat_jid: String, msg_id: String, from_me: bool, emoji: String) {
+        let client_opt = self.client.lock().unwrap().clone();
+        let Some(client) = client_opt else {
+            return;
+        };
+        let Ok(jid) = chat_jid.parse::<Jid>() else {
+            return;
+        };
+        self.runtime.spawn(async move {
+            let key = wa::MessageKey {
+                remote_jid: Some(chat_jid),
+                from_me: Some(from_me),
+                id: Some(msg_id),
+                ..Default::default()
+            };
+            let _ = client.send_reaction_raw(jid, key, &emoji).await;
+        });
+    }
+
+    pub fn send_broadcast(&self, chat_jids: Vec<String>, text: String) {
+        let client_opt = self.client.lock().unwrap().clone();
+        let Some(client) = client_opt else {
+            return;
+        };
+        let store = self.store.clone();
+        let cb_slot = self.callback.clone();
+        self.runtime.spawn(async move {
+            for target in chat_jids {
+                let Ok(jid) = target.parse::<Jid>() else {
+                    continue;
+                };
+                if let Ok(sent) = client.send_message(jid, wa::Message::text(&text)).await {
+                    let record = ChatMessage {
+                        id: sent.message_id.to_string(),
+                        chat_jid: target.clone(),
+                        sender_jid: "me".to_string(),
+                        sender_name: "Saya".to_string(),
+                        body: text.clone(),
+                        timestamp: std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0),
+                        is_from_me: true,
+                        is_deleted_by_sender: false,
+                        is_view_once: false,
+                        media_path: None,
+                    };
+                    let _ = store.upsert_message(&record);
+                    if let Some(cb) = cb_slot.lock().unwrap().as_ref() {
+                        cb.on_message_update(target);
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            }
+        });
     }
 }
