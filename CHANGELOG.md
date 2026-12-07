@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.1] - 2026-12-07
+- **Fixed:** Auto-hapus file sesi (`whatsapp_session.db`) dan reset ke layar QR/Pairing saat `on_logged_out`, plus banner cepat "Ketuk di sini untuk Login / QR Ulang" saat terputus.
+- **Fixed:** Simpan `push_name` pengirim ke tabel `contacts` saat pesan masuk agar nama kontak langsung tampil.
+- **Status:** Build hijau (`v0.1.0-mvp-12`, 28 MB), signed APK siap install.
+
 ## [0.3.0] - 2026-12-07
 - **Added:** Read Receipt on Reply, Screen Blur (`Modifier.blur`), Internal DND Mode, Pin & Archive Chat (tap lama), Reply/Quote pesan, Reaksi Emoji Cepat, Scheduled Messages, dan Multi-Chat Broadcast.
 - **Added:** Sinkronisasi daftar grup (`list_participating`) & kontak (`CriticalUnblockLow`) otomatis saat terhubung.
