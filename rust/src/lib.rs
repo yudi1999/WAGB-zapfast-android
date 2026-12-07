@@ -116,7 +116,7 @@ impl ZapFastEngine {
             let presence_policy = if cfg.ghost_mode || cfg.freeze_last_seen {
                 PresencePolicy::Manual
             } else {
-                PresencePolicy::Auto
+                PresencePolicy::Automatic
             };
 
             let mut builder = Bot::builder()
@@ -202,8 +202,8 @@ impl ZapFastEngine {
 
                     // 1. Handle Anti-Delete (ProtocolMessage::REVOKE)
                     if let Some(pm) = ctx.message.protocol_message.as_option() {
-                        if pm.r#type() == ProtocolType::REVOKE {
-                            if let Some(key) = pm.key.as_ref() {
+                        if pm.r#type == Some(ProtocolType::REVOKE) {
+                            if let Some(key) = pm.key.as_option() {
                                 if let Some(target_id) = key.id.as_ref() {
                                     if cfg.anti_delete {
                                         let _ = store_msg.mark_revoked(&chat_jid, target_id);
@@ -222,16 +222,16 @@ impl ZapFastEngine {
                     let mut media_path: Option<String> = None;
 
                     let base = ctx.message.get_base_message();
-                    if ctx.message.view_once_message.is_some()
-                        || ctx.message.view_once_message_v2.is_some()
-                        || ctx.message.view_once_message_v2_extension.is_some()
+                    if ctx.message.view_once_message.is_set()
+                        || ctx.message.view_once_message_v2.is_set()
+                        || ctx.message.view_once_message_v2_extension.is_set()
                     {
                         is_view_once = true;
                         if cfg.view_once_saver {
                             if let Some(img) = base.image_message.as_option() {
                                 if let Ok(bytes) = ctx
                                     .client
-                                    .download(img.as_ref(), DownloadLimits::default())
+                                    .download(img, DownloadLimits::default())
                                     .await
                                 {
                                     let out = dir_msg.join("view_once").join(format!("{msg_id}.jpg"));
@@ -242,7 +242,7 @@ impl ZapFastEngine {
                             } else if let Some(vid) = base.video_message.as_option() {
                                 if let Ok(bytes) = ctx
                                     .client
-                                    .download(vid.as_ref(), DownloadLimits::default())
+                                    .download(vid, DownloadLimits::default())
                                     .await
                                 {
                                     let out = dir_msg.join("view_once").join(format!("{msg_id}.mp4"));
@@ -277,10 +277,10 @@ impl ZapFastEngine {
                         });
 
                     let record = ChatMessage {
-                        id: msg_id,
+                        id: msg_id.to_string(),
                         chat_jid: chat_jid.clone(),
                         sender_jid,
-                        sender_name,
+                        sender_name: sender_name.to_string(),
                         body,
                         timestamp: ts,
                         is_from_me,
@@ -329,7 +329,7 @@ impl ZapFastEngine {
             match client.send_message(jid, wa::Message::text(&text_clone)).await {
                 Ok(sent) => {
                     let record = ChatMessage {
-                        id: sent.message_id,
+                        id: sent.message_id.to_string(),
                         chat_jid: chat_clone.clone(),
                         sender_jid: "me".to_string(),
                         sender_name: "Saya".to_string(),
