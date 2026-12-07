@@ -13,7 +13,6 @@ use wacore::history_sync::{HistorySyncStream, MAX_DECOMPRESSED};
 use wacore::proto_helpers::MessageExt;
 use wacore::store::DevicePropsOverride;
 use wacore::types::events::Event;
-use waproto::protobuf::MessageField;
 use waproto::whatsapp as wa;
 use waproto::whatsapp::device_props::PlatformType;
 use waproto::whatsapp::message::protocol_message::Type as ProtocolType;
@@ -199,7 +198,12 @@ impl ZapFastEngine {
                     tokio::spawn(async move {
                         if let Ok(groups) = client_sync.groups().list_participating().await {
                             for g in groups {
-                                store_sync.upsert_chat_meta(&g.id.to_string(), &g.subject, 0, 0);
+                                store_sync.upsert_chat_meta(
+                                    &g.id.to_string(),
+                                    g.subject.as_deref().unwrap_or(""),
+                                    0,
+                                    0,
+                                );
                             }
                             if let Some(cb) = cb_sync.lock().unwrap().as_ref() {
                                 cb.on_message_update(String::new());
@@ -732,12 +736,10 @@ impl ZapFastEngine {
         let cb_slot = self.callback.clone();
         self.runtime.spawn(async move {
             let mut msg = wa::Message::text(&text);
-            let ctx = wa::ContextInfo {
-                stanza_id: Some(quote_id),
-                participant: Some(quote_sender),
-                quoted_message: MessageField::some(wa::Message::text(&quote_body)),
-                ..Default::default()
-            };
+            let mut ctx = wa::ContextInfo::default();
+            ctx.stanza_id = Some(quote_id);
+            ctx.participant = Some(quote_sender);
+            ctx.quoted_message = Some(wa::Message::text(&quote_body)).into();
             msg.set_context_info(ctx);
             if let Ok(sent) = client.send_message(jid.clone(), msg).await {
                 let record = ChatMessage {
@@ -778,12 +780,10 @@ impl ZapFastEngine {
             return;
         };
         self.runtime.spawn(async move {
-            let key = wa::MessageKey {
-                remote_jid: Some(chat_jid),
-                from_me: Some(from_me),
-                id: Some(msg_id),
-                ..Default::default()
-            };
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some(chat_jid);
+            key.from_me = Some(from_me);
+            key.id = Some(msg_id);
             let _ = client.send_reaction_raw(jid, key, &emoji).await;
         });
     }
