@@ -39,6 +39,7 @@ import com.zapfast.android.data.EngineHolder
 import com.zapfast.android.data.PinLockManager
 import com.zapfast.android.service.ZapFastService
 import com.zapfast.android.ui.*
+import uniffi.zapfast_core.ChatSummary
 
 class MainActivity : ComponentActivity() {
     private val notifPermissionLauncher =
@@ -111,7 +112,7 @@ fun ZapFastRoot(pinManager: PinLockManager) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
     var selectedTab by remember { mutableIntStateOf(0) }

@@ -68,7 +68,10 @@ object EngineHolder : EngineCallback {
             viewOnceSaver = true,
             androidPairingMode = true,
             freezeLastSeen = true,
-            autoReplyEnabled = false
+            autoReplyEnabled = false,
+            readOnReply = false,
+            dndMode = false,
+            screenBlur = false
         )
     )
     val privacy: StateFlow<PrivacyConfig> = _privacy
