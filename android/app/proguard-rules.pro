@@ -1,2 +1,3 @@
 -keep class com.sun.jna.** { *; }
 -keep class uniffi.zapfast_core.** { *; }
+-dontwarn java.awt.**
