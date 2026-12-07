@@ -489,4 +489,13 @@ impl LocalStore {
             params![jid, final_title, last_ts, unread, if clean_title.is_empty() { 0 } else { 1 }],
         );
     }
+
+    pub fn mark_chat_read(&self, chat_jid: &str) -> anyhow::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE chats SET unread_count = 0 WHERE jid = ?1",
+            params![chat_jid],
+        )?;
+        Ok(())
+    }
 }
