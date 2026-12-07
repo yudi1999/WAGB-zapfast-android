@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.0] - 2026-12-07
+- **Added:** Read Receipt on Reply, Screen Blur (`Modifier.blur`), Internal DND Mode, Pin & Archive Chat (tap lama), Reply/Quote pesan, Reaksi Emoji Cepat, Scheduled Messages, dan Multi-Chat Broadcast.
+- **Added:** Sinkronisasi daftar grup (`list_participating`) & kontak (`CriticalUnblockLow`) otomatis saat terhubung.
+- **Optimized:** Mengaktifkan R8 shrinker (`isMinifyEnabled` + `isShrinkResources`) dan `llvm-strip` pada `libzapfast_core.so`.
+- **Status:** Build hijau, signed APK terverifikasi dan siap install.
+
 ## [0.2.0] - 2026-12-07
 - **Added:** Sinkronisasi riwayat chat (`HistorySync`), nama kontak (`ContactUpdate`), dan resolusi `@lid` ke nama/nomor asli.
 - **Added:** Rombak total UI menjadi WhatsApp Dark Mode (`#0B141A` / `#005C4B` / `#1F2C34`) dengan Avatar, jam, unread badge, Search, Filter Chips (`Semua`, `Belum Dibaca`, `Grup`), Bottom Nav (`Chat`, `Pembaruan`, `GB Tools`), dan FAB (`+`) chat nomor baru.
