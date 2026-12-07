@@ -1,12 +1,17 @@
 mod db;
 
-use db::{ChatMessage, ChatSummary, LocalStore, PrivacyConfig};
+use db::{
+    AutoReplyRule, ChatMessage, ChatSummary, LocalStore, PrivacyConfig, QuickReplyItem, StatusItem,
+};
 use log::{error, info};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::runtime::Runtime;
+use wacore::history_sync::{HistorySyncStream, MAX_DECOMPRESSED};
 use wacore::proto_helpers::MessageExt;
 use wacore::store::DevicePropsOverride;
+use wacore::types::events::Event;
 use waproto::whatsapp as wa;
 use waproto::whatsapp::device_props::PlatformType;
 use waproto::whatsapp::message::protocol_message::Type as ProtocolType;
@@ -35,6 +40,7 @@ pub struct ZapFastEngine {
     privacy: Arc<Mutex<PrivacyConfig>>,
     client: Arc<Mutex<Option<Arc<Client>>>>,
     callback: Arc<Mutex<Option<Arc<dyn EngineCallback>>>>,
+    auto_reply_cooldown: Arc<Mutex<HashMap<String, i64>>>,
 }
 
 #[uniffi::export]
@@ -66,7 +72,20 @@ impl ZapFastEngine {
             privacy: Arc::new(Mutex::new(privacy)),
             client: Arc::new(Mutex::new(None)),
             callback: Arc::new(Mutex::new(None)),
+            auto_reply_cooldown: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn has_saved_session(&self) -> bool {
+        let p = self.data_dir.join("whatsapp_session.db");
+        std::fs::metadata(&p).map(|m| m.len() > 4096).unwrap_or(false)
+    }
+
+    pub fn logout(&self) {
+        *self.client.lock().unwrap() = None;
+        let _ = std::fs::remove_file(self.data_dir.join("whatsapp_session.db"));
+        let _ = std::fs::remove_file(self.data_dir.join("whatsapp_session.db-wal"));
+        let _ = std::fs::remove_file(self.data_dir.join("whatsapp_session.db-shm"));
     }
 
     pub fn set_callback(&self, cb: Arc<dyn EngineCallback>) {
@@ -98,6 +117,7 @@ impl ZapFastEngine {
         let privacy_arc = self.privacy.clone();
         let client_slot = self.client.clone();
         let cb_slot = self.callback.clone();
+        let cooldown_arc = self.auto_reply_cooldown.clone();
 
         self.runtime.spawn(async move {
             let session_path = data_dir.join("whatsapp_session.db");
@@ -181,16 +201,144 @@ impl ZapFastEngine {
                 }
             });
 
+            let store_ev = store.clone();
+            let cb_ev = cb_slot.clone();
+            builder = builder.on_event(move |event, _client| {
+                let store_ev = store_ev.clone();
+                let cb_ev = cb_ev.clone();
+                async move {
+                    match event.as_ref() {
+                        Event::ContactUpdate(update) => {
+                            if let (Some(lid), Some(pn)) =
+                                (&update.action.lid_jid, &update.action.pn_jid)
+                            {
+                                store_ev.learn_lid_pair(lid, pn);
+                            }
+                            let name = update
+                                .action
+                                .full_name
+                                .as_deref()
+                                .or(update.action.first_name.as_deref())
+                                .unwrap_or("");
+                            if !name.is_empty() {
+                                store_ev.upsert_contact_name(&update.jid.to_string(), name);
+                                if let Some(cb) = cb_ev.lock().unwrap().as_ref() {
+                                    cb.on_message_update(update.jid.to_string());
+                                }
+                            }
+                        }
+                        Event::HistorySync(lazy) => {
+                            let compressed = lazy.compressed_bytes().clone();
+                            let store_hist = store_ev.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                let mut stream =
+                                    HistorySyncStream::new(&compressed, MAX_DECOMPRESSED);
+                                while let Ok(Some(conv)) = stream.next_conversation() {
+                                    let jid = conv.id.clone();
+                                    if jid.is_empty() || jid == "status@broadcast" {
+                                        continue;
+                                    }
+                                    if let (Some(lid), Some(pn)) = (&conv.lid_jid, &conv.pn_jid) {
+                                        store_hist.learn_lid_pair(lid, pn);
+                                    }
+                                    let title = conv
+                                        .display_name
+                                        .as_deref()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .or_else(|| {
+                                            conv.name.as_deref().filter(|s| !s.trim().is_empty())
+                                        })
+                                        .unwrap_or("");
+                                    let last_ts = conv
+                                        .last_msg_timestamp
+                                        .or(conv.conversation_timestamp)
+                                        .unwrap_or(0) as i64;
+                                    let unread = conv.unread_count.unwrap_or(0) as i64;
+                                    store_hist.upsert_chat_meta(&jid, title, last_ts, unread);
+
+                                    for item in conv.messages.iter().rev().take(25).rev() {
+                                        let Some(wmsg) = item.message.as_option() else {
+                                            continue;
+                                        };
+                                        let Some(key) = wmsg.key.as_option() else {
+                                            continue;
+                                        };
+                                        let Some(msg_id) = key.id.as_ref() else {
+                                            continue;
+                                        };
+                                        let is_from_me = key.from_me.unwrap_or(false);
+                                        let sender_jid = key
+                                            .participant
+                                            .clone()
+                                            .or_else(|| key.remote_jid.clone())
+                                            .unwrap_or_else(|| jid.clone());
+                                        let sender_name = wmsg
+                                            .push_name
+                                            .clone()
+                                            .unwrap_or_default();
+                                        let ts = wmsg.message_timestamp.unwrap_or(0) as i64;
+                                        let body = wmsg
+                                            .message
+                                            .as_option()
+                                            .and_then(|m| {
+                                                m.text_content().map(ToString::to_string).or_else(|| {
+                                                    let b = m.get_base_message();
+                                                    if b.image_message.is_set() {
+                                                        Some("📷 Foto".to_string())
+                                                    } else if b.video_message.is_set() {
+                                                        Some("🎥 Video".to_string())
+                                                    } else if b.audio_message.is_set() {
+                                                        Some("🎤 Voice Note".to_string())
+                                                    } else if b.sticker_message.is_set() {
+                                                        Some("🎟️ Stiker".to_string())
+                                                    } else if b.document_message.is_set() {
+                                                        Some("📄 Dokumen".to_string())
+                                                    } else {
+                                                        None
+                                                    }
+                                                })
+                                            })
+                                            .unwrap_or_else(|| "💬 Pesan".to_string());
+                                        let rec = ChatMessage {
+                                            id: msg_id.clone(),
+                                            chat_jid: jid.clone(),
+                                            sender_jid,
+                                            sender_name,
+                                            body,
+                                            timestamp: ts,
+                                            is_from_me,
+                                            is_deleted_by_sender: false,
+                                            is_view_once: false,
+                                            media_path: None,
+                                        };
+                                        let _ = store_hist.upsert_message(&rec);
+                                    }
+                                }
+                            })
+                            .await;
+                            if let Some(cb) = cb_ev.lock().unwrap().as_ref() {
+                                cb.on_message_update(String::new());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            });
+
             let store_msg = store.clone();
             let priv_msg = privacy_arc.clone();
             let cb_msg = cb_slot.clone();
             let dir_msg = data_dir.clone();
+            let cooldown_msg = cooldown_arc.clone();
+            let _ = std::fs::create_dir_all(dir_msg.join("view_once"));
+            let _ = std::fs::create_dir_all(dir_msg.join("media"));
 
             builder = builder.on_message(move |ctx| {
                 let store_msg = store_msg.clone();
                 let priv_msg = priv_msg.clone();
                 let cb_msg = cb_msg.clone();
                 let dir_msg = dir_msg.clone();
+                let cooldown_msg = cooldown_msg.clone();
                 async move {
                     let cfg = priv_msg.lock().unwrap().clone();
                     let chat_jid = ctx.info.source.chat.to_string();
@@ -206,7 +354,11 @@ impl ZapFastEngine {
                             if let Some(key) = pm.key.as_option() {
                                 if let Some(target_id) = key.id.as_ref() {
                                     if cfg.anti_delete {
-                                        let _ = store_msg.mark_revoked(&chat_jid, target_id);
+                                        if chat_jid == "status@broadcast" {
+                                            let _ = store_msg.mark_status_revoked(target_id);
+                                        } else {
+                                            let _ = store_msg.mark_revoked(&chat_jid, target_id);
+                                        }
                                         if let Some(cb) = cb_msg.lock().unwrap().as_ref() {
                                             cb.on_message_update(chat_jid);
                                         }
@@ -217,7 +369,7 @@ impl ZapFastEngine {
                         }
                     }
 
-                    // 2. Detect View-Once wrapper
+                    // 2. Detect View-Once wrapper & media
                     let mut is_view_once = false;
                     let mut media_path: Option<String> = None;
 
@@ -252,6 +404,13 @@ impl ZapFastEngine {
                                 }
                             }
                         }
+                    } else if let Some(img) = base.image_message.as_option() {
+                        if let Ok(bytes) = ctx.client.download(img, DownloadLimits::default()).await {
+                            let out = dir_msg.join("media").join(format!("{msg_id}.jpg"));
+                            if std::fs::write(&out, &bytes).is_ok() {
+                                media_path = Some(out.to_string_lossy().to_string());
+                            }
+                        }
                     }
 
                     let body = ctx
@@ -270,18 +429,49 @@ impl ZapFastEngine {
                         })
                         .unwrap_or_else(|| {
                             if is_view_once {
-                                "[Media View-Once Tersimpan]".to_string()
+                                "🔥 Media View-Once Tersimpan".to_string()
+                            } else if base.image_message.is_set() {
+                                "📷 Foto".to_string()
+                            } else if base.video_message.is_set() {
+                                "🎥 Video".to_string()
+                            } else if base.audio_message.is_set() {
+                                "🎤 Voice Note / Audio".to_string()
+                            } else if base.sticker_message.is_set() {
+                                "🎟️ Stiker".to_string()
+                            } else if base.document_message.is_set() {
+                                "📄 Dokumen".to_string()
                             } else {
-                                "[Media / Pesan]".to_string()
+                                "💬 Pesan".to_string()
                             }
                         });
+
+                    if chat_jid == "status@broadcast" {
+                        let st = StatusItem {
+                            id: msg_id.to_string(),
+                            sender_jid: sender_jid.clone(),
+                            sender_name: if sender_name.is_empty() {
+                                sender_jid.split('@').next().unwrap_or(&sender_jid).to_string()
+                            } else {
+                                sender_name.to_string()
+                            },
+                            body,
+                            media_path,
+                            timestamp: ts,
+                            is_deleted: false,
+                        };
+                        let _ = store_msg.upsert_status(&st);
+                        if let Some(cb) = cb_msg.lock().unwrap().as_ref() {
+                            cb.on_message_update(chat_jid);
+                        }
+                        return;
+                    }
 
                     let record = ChatMessage {
                         id: msg_id.to_string(),
                         chat_jid: chat_jid.clone(),
                         sender_jid,
                         sender_name: sender_name.to_string(),
-                        body,
+                        body: body.clone(),
                         timestamp: ts,
                         is_from_me,
                         is_deleted_by_sender: false,
@@ -292,7 +482,39 @@ impl ZapFastEngine {
                     if let Err(e) = store_msg.upsert_message(&record) {
                         error!("Failed to store message: {e}");
                     } else if let Some(cb) = cb_msg.lock().unwrap().as_ref() {
-                        cb.on_message_update(chat_jid);
+                        cb.on_message_update(chat_jid.clone());
+                    }
+
+                    // 3. Auto-Reply (DM only, 5 min cooldown per chat)
+                    if cfg.auto_reply_enabled && !is_from_me && !chat_jid.ends_with("@g.us") {
+                        let lower = body.to_lowercase();
+                        let rules = store_msg.list_auto_replies();
+                        if let Some(rule) = rules.into_iter().find(|r| {
+                            r.enabled && (r.keyword == "*" || lower.contains(&r.keyword))
+                        }) {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs() as i64)
+                                .unwrap_or(0);
+                            let allowed = {
+                                let mut map = cooldown_msg.lock().unwrap();
+                                let last = map.get(&chat_jid).copied().unwrap_or(0);
+                                if now - last >= 300 {
+                                    map.insert(chat_jid.clone(), now);
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if allowed {
+                                if let Ok(jid) = chat_jid.parse::<Jid>() {
+                                    let _ = ctx
+                                        .client
+                                        .send_message(jid, wa::Message::text(&rule.reply_text))
+                                        .await;
+                                }
+                            }
+                        }
                     }
                 }
             });
@@ -356,5 +578,37 @@ impl ZapFastEngine {
             }
         });
         true
+    }
+
+    pub fn mark_chat_read(&self, chat_jid: String) {
+        let _ = self.store.mark_chat_read(&chat_jid);
+    }
+
+    pub fn list_statuses(&self) -> Vec<StatusItem> {
+        self.store.list_statuses()
+    }
+
+    pub fn save_quick_reply(&self, shortcut: String, reply_text: String) {
+        let _ = self.store.save_quick_reply(&shortcut, &reply_text);
+    }
+
+    pub fn delete_quick_reply(&self, shortcut: String) {
+        let _ = self.store.delete_quick_reply(&shortcut);
+    }
+
+    pub fn list_quick_replies(&self) -> Vec<QuickReplyItem> {
+        self.store.list_quick_replies()
+    }
+
+    pub fn add_auto_reply(&self, keyword: String, reply_text: String) {
+        let _ = self.store.add_auto_reply(&keyword, &reply_text);
+    }
+
+    pub fn delete_auto_reply(&self, id: i64) {
+        let _ = self.store.delete_auto_reply(id);
+    }
+
+    pub fn list_auto_replies(&self) -> Vec<AutoReplyRule> {
+        self.store.list_auto_replies()
     }
 }

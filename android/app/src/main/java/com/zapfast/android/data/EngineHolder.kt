@@ -1,16 +1,28 @@
 package com.zapfast.android.data
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import uniffi.zapfast_core.AutoReplyRule
 import uniffi.zapfast_core.ChatMessage
 import uniffi.zapfast_core.ChatSummary
 import uniffi.zapfast_core.EngineCallback
 import uniffi.zapfast_core.PrivacyConfig
+import uniffi.zapfast_core.QuickReplyItem
+import uniffi.zapfast_core.StatusItem
 import uniffi.zapfast_core.ZapFastEngine
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
 object EngineHolder : EngineCallback {
     private var engine: ZapFastEngine? = null
+    private val ioScope = CoroutineScope(Dispatchers.IO)
 
     private val _qrCode = MutableStateFlow<String?>(null)
     val qrCode: StateFlow<String?> = _qrCode
@@ -24,8 +36,20 @@ object EngineHolder : EngineCallback {
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected
 
+    private val _hasSession = MutableStateFlow(false)
+    val hasSession: StateFlow<Boolean> = _hasSession
+
     private val _chats = MutableStateFlow<List<ChatSummary>>(emptyList())
     val chats: StateFlow<List<ChatSummary>> = _chats
+
+    private val _statuses = MutableStateFlow<List<StatusItem>>(emptyList())
+    val statuses: StateFlow<List<StatusItem>> = _statuses
+
+    private val _quickReplies = MutableStateFlow<List<QuickReplyItem>>(emptyList())
+    val quickReplies: StateFlow<List<QuickReplyItem>> = _quickReplies
+
+    private val _autoReplies = MutableStateFlow<List<AutoReplyRule>>(emptyList())
+    val autoReplies: StateFlow<List<AutoReplyRule>> = _autoReplies
 
     private val _activeChatJid = MutableStateFlow<String?>(null)
     val activeChatJid: StateFlow<String?> = _activeChatJid
@@ -39,7 +63,8 @@ object EngineHolder : EngineCallback {
             antiDelete = true,
             viewOnceSaver = true,
             androidPairingMode = true,
-            freezeLastSeen = true
+            freezeLastSeen = true,
+            autoReplyEnabled = false
         )
     )
     val privacy: StateFlow<PrivacyConfig> = _privacy
@@ -55,6 +80,14 @@ object EngineHolder : EngineCallback {
         engine = instance
         _privacy.value = instance.getPrivacy()
         _chats.value = instance.getChats()
+        _statuses.value = instance.listStatuses()
+        _quickReplies.value = instance.listQuickReplies()
+        _autoReplies.value = instance.listAutoReplies()
+        val saved = instance.hasSavedSession()
+        _hasSession.value = saved
+        if (saved && !_isConnected.value) {
+            startSession(null)
+        }
     }
 
     fun startSession(phoneNumber: String?) {
@@ -63,9 +96,24 @@ object EngineHolder : EngineCallback {
         engine?.startSession(phoneNumber?.takeIf { it.isNotBlank() })
     }
 
+    fun logout() {
+        engine?.logout()
+        _isConnected.value = false
+        _hasSession.value = false
+        _qrCode.value = null
+        _pairingCode.value = null
+        _connectionState.value = "Sesi dihapus"
+    }
+
     fun openChat(jid: String?) {
         _activeChatJid.value = jid
-        _messages.value = if (jid != null) engine?.getMessages(jid).orEmpty() else emptyList()
+        if (jid != null) {
+            engine?.markChatRead(jid)
+            _chats.value = engine?.getChats().orEmpty()
+            _messages.value = engine?.getMessages(jid).orEmpty()
+        } else {
+            _messages.value = emptyList()
+        }
     }
 
     fun sendText(jid: String, text: String) {
@@ -78,22 +126,70 @@ object EngineHolder : EngineCallback {
         engine?.updatePrivacy(config)
     }
 
+    fun saveQuickReply(shortcut: String, replyText: String) {
+        if (shortcut.isBlank() || replyText.isBlank()) return
+        engine?.saveQuickReply(shortcut, replyText)
+        _quickReplies.value = engine?.listQuickReplies().orEmpty()
+    }
+
+    fun deleteQuickReply(shortcut: String) {
+        engine?.deleteQuickReply(shortcut)
+        _quickReplies.value = engine?.listQuickReplies().orEmpty()
+    }
+
+    fun addAutoReply(keyword: String, replyText: String) {
+        if (keyword.isBlank() || replyText.isBlank()) return
+        engine?.addAutoReply(keyword, replyText)
+        _autoReplies.value = engine?.listAutoReplies().orEmpty()
+    }
+
+    fun deleteAutoReply(id: Long) {
+        engine?.deleteAutoReply(id)
+        _autoReplies.value = engine?.listAutoReplies().orEmpty()
+    }
+
+    fun translateText(text: String, targetLang: String = "id", onResult: (String) -> Unit) {
+        ioScope.launch {
+            val result = try {
+                val q = URLEncoder.encode(text, "UTF-8")
+                val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetLang&dt=t&q=$q")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONArray(body)
+                val segments = root.getJSONArray(0)
+                buildString {
+                    for (i in 0 until segments.length()) {
+                        append(segments.getJSONArray(i).getString(0))
+                    }
+                }
+            } catch (e: Exception) {
+                "Gagal terjemahkan: ${e.message}"
+            }
+            withContext(Dispatchers.Main) { onResult(result) }
+        }
+    }
+
     override fun onQrCode(qr: String) {
         _qrCode.value = qr
-        _connectionState.value = "Scan QR Code dari HP utama"
+        _connectionState.value = "Scan QR Code dari WhatsApp HP"
     }
 
     override fun onPairingCode(code: String) {
         _pairingCode.value = code
-        _connectionState.value = "Masukkan Kode Pairing di WA"
+        _connectionState.value = "Masukkan Kode Pairing di WhatsApp"
     }
 
     override fun onConnected(phoneJid: String) {
         _isConnected.value = true
+        _hasSession.value = true
         _qrCode.value = null
         _pairingCode.value = null
         _connectionState.value = "Terhubung"
         _chats.value = engine?.getChats().orEmpty()
+        _statuses.value = engine?.listStatuses().orEmpty()
     }
 
     override fun onLoggedOut(reason: String) {
@@ -103,7 +199,11 @@ object EngineHolder : EngineCallback {
 
     override fun onMessageUpdate(chatJid: String) {
         _chats.value = engine?.getChats().orEmpty()
+        if (chatJid == "status@broadcast") {
+            _statuses.value = engine?.listStatuses().orEmpty()
+        }
         if (_activeChatJid.value == chatJid) {
+            engine?.markChatRead(chatJid)
             _messages.value = engine?.getMessages(chatJid).orEmpty()
         }
     }

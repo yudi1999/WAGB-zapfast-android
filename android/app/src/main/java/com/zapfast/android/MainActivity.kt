@@ -3,501 +3,581 @@ package com.zapfast.android
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.qrcode.QRCodeWriter
 import com.zapfast.android.data.EngineHolder
 import com.zapfast.android.data.PinLockManager
 import com.zapfast.android.service.ZapFastService
-import uniffi.zapfast_core.ChatMessage
-import uniffi.zapfast_core.ChatSummary
-import uniffi.zapfast_core.PrivacyConfig
-
-private val AmoledBlack = Color(0xFF000000)
-private val AmoledSurface = Color(0xFF111114)
-private val CrimsonAccent = Color(0xFFDC143C)
-private val TextPrimary = Color(0xFFF3F4F6)
-private val TextMuted = Color(0xFF9CA3AF)
+import com.zapfast.android.ui.*
 
 class MainActivity : ComponentActivity() {
-    private val notifPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
+    private val notifPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
-
+        ContextCompat.startForegroundService(this, Intent(this, ZapFastService::class.java))
         EngineHolder.init(applicationContext)
-        val svcIntent = Intent(this, ZapFastService::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svcIntent)
-        } else {
-            startService(svcIntent)
-        }
-
         val pinManager = PinLockManager(applicationContext)
 
         setContent {
-            val colors = darkColorScheme(
-                primary = CrimsonAccent,
-                background = AmoledBlack,
-                surface = AmoledSurface,
-                onPrimary = Color.White,
-                onBackground = TextPrimary,
-                onSurface = TextPrimary
-            )
-            MaterialTheme(colorScheme = colors) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = AmoledBlack
-                ) {
-                    ZapFastApp(pinManager)
-                }
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = WaColors.WaGreen,
+                    background = WaColors.BgDark,
+                    surface = WaColors.TopBar,
+                    onBackground = WaColors.TextPrimary,
+                    onSurface = WaColors.TextPrimary
+                )
+            ) {
+                ZapFastRoot(pinManager)
             }
         }
     }
 }
 
 @Composable
-private fun ZapFastApp(pinManager: PinLockManager) {
+fun ZapFastRoot(pinManager: PinLockManager) {
     var unlocked by remember { mutableStateOf(!pinManager.hasPin()) }
     var showSettings by remember { mutableStateOf(false) }
-
     val isConnected by EngineHolder.isConnected.collectAsState()
+    val hasSession by EngineHolder.hasSession.collectAsState()
     val activeChatJid by EngineHolder.activeChatJid.collectAsState()
+    val chats by EngineHolder.chats.collectAsState()
 
     if (!unlocked) {
-        PinLockScreen(
-            onUnlock = { pin ->
-                if (pinManager.verifyPin(pin)) {
-                    unlocked = true
-                    true
-                } else {
-                    false
-                }
-            }
-        )
+        PinLockScreen(pinManager = pinManager, onUnlocked = { unlocked = true })
         return
     }
 
     if (showSettings) {
-        PrivacySettingsScreen(
-            pinManager = pinManager,
-            onBack = { showSettings = false }
-        )
+        PrivacySettingsScreen(pinManager = pinManager, onBack = { showSettings = false })
+        return
+    }
+
+    if (!isConnected && !hasSession) {
+        PairingScreen(onOpenSettings = { showSettings = true })
         return
     }
 
     if (activeChatJid != null) {
+        val jid = activeChatJid!!
+        val title = chats.find { it.jid == jid }?.title ?: jid.substringBefore("@")
         ChatRoomScreen(
-            chatJid = activeChatJid!!,
+            chatJid = jid,
+            chatTitle = title,
+            allChats = chats,
             onBack = { EngineHolder.openChat(null) }
         )
-        return
+    } else {
+        WhatsAppHomeScreen(onOpenSettings = { showSettings = true })
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedFilter by remember { mutableIntStateOf(0) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showNewChatDialog by remember { mutableStateOf(false) }
+    var newPhoneInput by remember { mutableStateOf("") }
+
+    val chats by EngineHolder.chats.collectAsState()
+    val statuses by EngineHolder.statuses.collectAsState()
+    val privacy by EngineHolder.privacy.collectAsState()
+    val isConnected by EngineHolder.isConnected.collectAsState()
+    val connState by EngineHolder.connectionState.collectAsState()
+
+    val filteredChats = remember(chats, selectedFilter, searchQuery) {
+        chats.filter { chat ->
+            val matchFilter = when (selectedFilter) {
+                1 -> chat.unreadCount > 0
+                2 -> chat.jid.endsWith("@g.us")
+                else -> true
+            }
+            val matchQuery = searchQuery.isBlank() ||
+                chat.title.contains(searchQuery, ignoreCase = true) ||
+                chat.lastMessage.contains(searchQuery, ignoreCase = true)
+            matchFilter && matchQuery
+        }
     }
 
-    if (!isConnected) {
-        PairingScreen(onOpenSettings = { showSettings = true })
-    } else {
-        ChatListScreen(onOpenSettings = { showSettings = true })
+    Scaffold(
+        containerColor = WaColors.BgDark,
+        topBar = {
+            Column {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = WaColors.TopBar),
+                    title = {
+                        if (showSearch) {
+                            TextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Cari chat atau pesan...", color = WaColors.TextSecondary) },
+                                singleLine = true,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    focusedTextColor = WaColors.TextPrimary,
+                                    unfocusedTextColor = WaColors.TextPrimary
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("ZapFast", color = WaColors.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isConnected) WaColors.WaGreen else Color(0xFFF59E0B))
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            EngineHolder.updatePrivacy(privacy.copy(ghostMode = !privacy.ghostMode))
+                        }) {
+                            Icon(
+                                Icons.Default.VisibilityOff,
+                                contentDescription = "Toggle Ghost",
+                                tint = if (privacy.ghostMode) WaColors.Crimson else WaColors.TextSecondary
+                            )
+                        }
+                        IconButton(onClick = {
+                            showSearch = !showSearch
+                            if (!showSearch) searchQuery = ""
+                        }) {
+                            Icon(
+                                if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = "Cari",
+                                tint = WaColors.TextPrimary
+                            )
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Pengaturan", tint = WaColors.TextPrimary)
+                        }
+                    }
+                )
+                if (!isConnected) {
+                    Surface(color = Color(0xFF1E293B), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "⏳ $connState",
+                            color = Color(0xFFFBBF24),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+        },
+        bottomBar = {
+            NavigationBar(containerColor = WaColors.TopBar) {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Default.Chat, contentDescription = null) },
+                    label = { Text("Chat") },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = WaColors.WaGreen,
+                        selectedTextColor = WaColors.TextPrimary,
+                        indicatorColor = WaColors.ChipSelected,
+                        unselectedIconColor = WaColors.TextSecondary,
+                        unselectedTextColor = WaColors.TextSecondary
+                    )
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Default.DonutLarge, contentDescription = null) },
+                    label = { Text("Pembaruan") },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = WaColors.WaGreen,
+                        selectedTextColor = WaColors.TextPrimary,
+                        indicatorColor = WaColors.ChipSelected,
+                        unselectedIconColor = WaColors.TextSecondary,
+                        unselectedTextColor = WaColors.TextSecondary
+                    )
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.Build, contentDescription = null) },
+                    label = { Text("GB Tools") },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = WaColors.WaGreen,
+                        selectedTextColor = WaColors.TextPrimary,
+                        indicatorColor = WaColors.ChipSelected,
+                        unselectedIconColor = WaColors.TextSecondary,
+                        unselectedTextColor = WaColors.TextSecondary
+                    )
+                )
+            }
+        },
+        floatingActionButton = {
+            if (selectedTab == 0) {
+                FloatingActionButton(
+                    onClick = { showNewChatDialog = true },
+                    containerColor = WaColors.WaGreen,
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Default.AddComment, contentDescription = "Chat Baru", tint = Color.Black)
+                }
+            }
+        }
+    ) { pad ->
+        Box(modifier = Modifier.padding(pad).fillMaxSize()) {
+            when (selectedTab) {
+                0 -> {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("Semua", "Belum Dibaca", "Grup").forEachIndexed { idx, label ->
+                                FilterChip(
+                                    selected = selectedFilter == idx,
+                                    onClick = { selectedFilter = idx },
+                                    label = { Text(label, fontSize = 12.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = WaColors.ChipSelected,
+                                        selectedLabelColor = WaColors.WaGreen,
+                                        containerColor = WaColors.SurfaceCard,
+                                        labelColor = WaColors.TextSecondary
+                                    ),
+                                    border = null
+                                )
+                            }
+                        }
+
+                        if (filteredChats.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("Menunggu sinkronisasi chat & pesan masuk...", color = WaColors.TextSecondary, fontSize = 14.sp)
+                            }
+                        } else {
+                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                items(filteredChats, key = { it.jid }) { chat ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { EngineHolder.openChat(chat.jid) }
+                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ContactAvatar(title = chat.title, isGroup = chat.jid.endsWith("@g.us"), size = 50.dp)
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = chat.title,
+                                                    color = WaColors.TextPrimary,
+                                                    fontSize = 16.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = formatTimeShort(chat.lastTimestamp),
+                                                    color = if (chat.unreadCount > 0) WaColors.WaGreen else WaColors.TextSecondary,
+                                                    fontSize = 12.sp
+                                                )
+                                            }
+                                            Spacer(Modifier.height(3.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = chat.lastMessage.ifBlank { "Ketuk untuk melihat chat" },
+                                                    color = WaColors.TextSecondary,
+                                                    fontSize = 14.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                if (chat.unreadCount > 0) {
+                                                    Spacer(Modifier.width(8.dp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .defaultMinSize(minWidth = 22.dp, minHeight = 22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(WaColors.WaGreen)
+                                                            .padding(horizontal = 6.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text("${chat.unreadCount}", color = Color.Black, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                1 -> {
+                    if (statuses.isEmpty()) {
+                        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "Belum ada Status kontak yang tertangkap.\nMode Anonymous & Anti-Delete Status aktif otomatis.",
+                                color = WaColors.TextSecondary,
+                                fontSize = 14.sp
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(statuses, key = { it.id }) { st ->
+                                Card(colors = CardDefaults.cardColors(containerColor = WaColors.SurfaceCard)) {
+                                    Column(Modifier.padding(14.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text(st.senderName, color = WaColors.TextPrimary, fontWeight = FontWeight.Bold)
+                                            Text(formatTimeShort(st.timestamp), color = WaColors.TextSecondary, fontSize = 12.sp)
+                                        }
+                                        if (st.isDeleted) {
+                                            Text("🚫 Status dihapus pengirim (Anti-Delete)", color = WaColors.Crimson, fontSize = 12.sp)
+                                        }
+                                        st.mediaPath?.let { p ->
+                                            Spacer(Modifier.height(8.dp))
+                                            LocalImagePreview(path = p)
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(st.body, color = WaColors.TextPrimary, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                2 -> GbToolsTab(onOpenPrivacy = onOpenSettings)
+            }
+        }
+    }
+
+    if (showNewChatDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewChatDialog = false },
+            containerColor = WaColors.SurfaceCard,
+            title = { Text("Chat Tanpa Simpan Nomor", color = WaColors.TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = newPhoneInput,
+                    onValueChange = { newPhoneInput = it },
+                    label = { Text("Nomor HP (08xxx atau 628xxx)") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val jid = normalizePhoneToJid(newPhoneInput)
+                        showNewChatDialog = false
+                        newPhoneInput = ""
+                        EngineHolder.openChat(jid)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WaColors.WaGreen)
+                ) { Text("Buka Chat", color = Color.Black) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewChatDialog = false }) { Text("Batal", color = WaColors.TextSecondary) }
+            }
+        )
     }
 }
 
 @Composable
-private fun PinLockScreen(onUnlock: (String) -> Boolean) {
-    var pin by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf(false) }
+fun GbToolsTab(onOpenPrivacy: () -> Unit) {
+    val quickReplies by EngineHolder.quickReplies.collectAsState()
+    val autoReplies by EngineHolder.autoReplies.collectAsState()
+    val privacy by EngineHolder.privacy.collectAsState()
+
+    var qrCodeKey by remember { mutableStateOf("") }
+    var qrBody by remember { mutableStateOf("") }
+    var arKey by remember { mutableStateOf("") }
+    var arBody by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
+            .verticalScroll(rememberScrollState())
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Icon(
-            imageVector = Icons.Default.Lock,
-            contentDescription = null,
-            tint = CrimsonAccent,
-            modifier = Modifier.size(56.dp)
-        )
-        Spacer(Modifier.height(16.dp))
-        Text("ZapFast Plus", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-        Text("Masukkan PIN Keamanan", fontSize = 14.sp, color = TextMuted)
-        Spacer(Modifier.height(24.dp))
-        OutlinedTextField(
-            value = pin,
-            onValueChange = {
-                pin = it
-                error = false
-            },
-            label = { Text("PIN") },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            isError = error
-        )
-        if (error) {
-            Spacer(Modifier.height(8.dp))
-            Text("PIN salah", color = CrimsonAccent, fontSize = 12.sp)
-        }
-        Spacer(Modifier.height(16.dp))
         Button(
-            onClick = {
-                if (!onUnlock(pin)) {
-                    error = true
-                    pin = ""
-                }
-            },
-            colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent)
+            onClick = onOpenPrivacy,
+            colors = ButtonDefaults.buttonColors(containerColor = WaColors.Crimson),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Buka Aplikasi")
+            Icon(Icons.Default.Shield, contentDescription = null, tint = Color.White)
+            Spacer(Modifier.width(8.dp))
+            Text("Pengaturan GB Privasi & App Lock", color = Color.White, fontWeight = FontWeight.Bold)
         }
-    }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PairingScreen(onOpenSettings: () -> Unit) {
-    val qrData by EngineHolder.qrCode.collectAsState()
-    val pairingCode by EngineHolder.pairingCode.collectAsState()
-    val status by EngineHolder.connectionState.collectAsState()
-    val error by EngineHolder.lastError.collectAsState()
-    var phoneInput by remember { mutableStateOf("") }
-
-    Scaffold(
-        containerColor = AmoledBlack,
-        topBar = {
-            TopAppBar(
-                title = { Text("ZapFast Plus", fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = AmoledBlack),
-                actions = {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "Settings", tint = CrimsonAccent)
-                    }
-                }
-            )
-        }
-    ) { pad ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(pad)
-                .padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text("Status: $status", color = TextMuted, fontSize = 13.sp)
-            if (error != null) {
-                Text(error!!, color = CrimsonAccent, fontSize = 12.sp)
-            }
-
-            if (qrData != null) {
-                val bmp = remember(qrData) { generateQrBitmap(qrData!!) }
-                if (bmp != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White)
-                            .padding(12.dp)
-                    ) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "QR Code",
-                            modifier = Modifier.size(230.dp)
-                        )
-                    }
-                }
-            }
-
-            if (pairingCode != null) {
-                Card(colors = CardDefaults.cardColors(containerColor = AmoledSurface)) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text("Kode Pairing", color = TextMuted, fontSize = 12.sp)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            pairingCode!!,
-                            color = CrimsonAccent,
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 4.sp
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = phoneInput,
-                onValueChange = { phoneInput = it },
-                label = { Text("Nomor HP (opsional, misal 62812xxx)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = WaColors.SurfaceCard)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("⚡ Quick Reply (/shortcut)", color = WaColors.WaGreen, fontWeight = FontWeight.Bold)
+                OutlinedTextField(value = qrCodeKey, onValueChange = { qrCodeKey = it }, label = { Text("Shortcut (cth: rek)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = qrBody, onValueChange = { qrBody = it }, label = { Text("Isi Balasan") }, modifier = Modifier.fillMaxWidth())
                 Button(
-                    onClick = { EngineHolder.startSession(null) },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Scan QR")
-                }
-                OutlinedButton(
-                    onClick = { EngineHolder.startSession(phoneInput) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Kode Pairing")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChatListScreen(onOpenSettings: () -> Unit) {
-    val chats by EngineHolder.chats.collectAsState()
-    val privacy by EngineHolder.privacy.collectAsState()
-
-    Scaffold(
-        containerColor = AmoledBlack,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("ZapFast Plus", fontWeight = FontWeight.Bold)
-                        if (privacy.ghostMode) {
-                            Text("Ghost Mode Aktif", fontSize = 11.sp, color = CrimsonAccent)
+                    onClick = {
+                        EngineHolder.saveQuickReply(qrCodeKey, qrBody)
+                        qrCodeKey = ""
+                        qrBody = ""
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WaColors.WaGreen)
+                ) { Text("Simpan Quick Reply", color = Color.Black) }
+                quickReplies.forEach { item ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("/${item.shortcut} → ${item.replyText}", color = WaColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { EngineHolder.deleteQuickReply(item.shortcut) }) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = WaColors.Crimson)
                         }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = AmoledBlack),
-                actions = {
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Shield, contentDescription = "GB Privacy", tint = CrimsonAccent)
+                }
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = WaColors.SurfaceCard)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("🤖 Auto-Reply (Cooldown 5 Menit)", color = WaColors.WaGreen, fontWeight = FontWeight.Bold)
+                    Switch(
+                        checked = privacy.autoReplyEnabled,
+                        onCheckedChange = { EngineHolder.updatePrivacy(privacy.copy(autoReplyEnabled = it)) }
+                    )
+                }
+                OutlinedTextField(value = arKey, onValueChange = { arKey = it }, label = { Text("Keyword (atau * untuk semua)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = arBody, onValueChange = { arBody = it }, label = { Text("Balasan Otomatis") }, modifier = Modifier.fillMaxWidth())
+                Button(
+                    onClick = {
+                        EngineHolder.addAutoReply(arKey, arBody)
+                        arKey = ""
+                        arBody = ""
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = WaColors.WaGreen)
+                ) { Text("Tambah Rule", color = Color.Black) }
+                autoReplies.forEach { r ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("[${r.keyword}] → ${r.replyText}", color = WaColors.TextPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { EngineHolder.deleteAutoReply(r.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = null, tint = WaColors.Crimson)
+                        }
                     }
                 }
-            )
-        }
-    ) { pad ->
-        if (chats.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize().padding(pad),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Menunggu pesan masuk...", color = TextMuted)
-            }
-        } else {
-            LazyColumn(modifier = Modifier.fillMaxSize().padding(pad)) {
-                items(chats, key = { it.jid }) { chat ->
-                    ChatRow(chat) { EngineHolder.openChat(chat.jid) }
-                    HorizontalDivider(color = Color(0xFF1F1F24))
-                }
             }
         }
-    }
-}
 
-@Composable
-private fun ChatRow(chat: ChatSummary, onClick: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-    ) {
-        Text(
-            text = chat.title.ifBlank { chat.jid },
-            color = TextPrimary,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            text = chat.lastMessage,
-            color = TextMuted,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ChatRoomScreen(chatJid: String, onBack: () -> Unit) {
-    val messages by EngineHolder.messages.collectAsState()
-    var input by remember { mutableStateOf("") }
-
-    Scaffold(
-        containerColor = AmoledBlack,
-        topBar = {
-            TopAppBar(
-                title = { Text(chatJid.substringBefore("@"), maxLines = 1) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = AmoledBlack)
-            )
-        }
-    ) { pad ->
-        Column(modifier = Modifier.fillMaxSize().padding(pad)) {
-            LazyColumn(
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(messages, key = { it.id }) { msg ->
-                    MessageBubble(msg)
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(AmoledSurface)
-                    .padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = { Text("Ketik pesan...") },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true
-                )
-                IconButton(onClick = {
-                    EngineHolder.sendText(chatJid, input)
-                    input = ""
-                }) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Kirim", tint = CrimsonAccent)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MessageBubble(msg: ChatMessage) {
-    val align = if (msg.isFromMe) Alignment.End else Alignment.Start
-    val bg = if (msg.isFromMe) Color(0xFF3A0D18) else AmoledSurface
-
-    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = align) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .background(bg)
-                .padding(10.dp)
-                .widthIn(max = 290.dp)
+        OutlinedButton(
+            onClick = { EngineHolder.logout() },
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column {
-                if (!msg.isFromMe && msg.senderName.isNotBlank()) {
-                    Text(msg.senderName, color = CrimsonAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                if (msg.isDeletedBySender) {
-                    Text("[Dihapus Pengirim - Anti-Delete]", color = CrimsonAccent, fontSize = 11.sp)
-                }
-                if (msg.isViewOnce) {
-                    Text("[View-Once Tersimpan]", color = Color(0xFF34D399), fontSize = 11.sp)
-                }
-                Text(msg.body, color = TextPrimary, fontSize = 14.sp)
-                if (msg.mediaPath != null) {
-                    Text("File: ${msg.mediaPath}", color = TextMuted, fontSize = 10.sp)
-                }
-            }
+            Text("Putuskan Tautan / Tautkan Ulang QR", color = WaColors.Crimson)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PrivacySettingsScreen(pinManager: PinLockManager, onBack: () -> Unit) {
+fun PrivacySettingsScreen(pinManager: PinLockManager, onBack: () -> Unit) {
     val privacy by EngineHolder.privacy.collectAsState()
     var newPin by remember { mutableStateOf("") }
     var hasPin by remember { mutableStateOf(pinManager.hasPin()) }
+    var pinStatus by remember { mutableStateOf("") }
 
-    Scaffold(
-        containerColor = AmoledBlack,
-        topBar = {
-            TopAppBar(
-                title = { Text("GB Privasi & Keamanan") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = AmoledBlack)
-            )
-        }
-    ) { pad ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(pad).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            PrivacyToggle("Ghost Mode (Sembunyikan online & centang biru)", privacy.ghostMode) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WaColors.BgDark)
+            .verticalScroll(rememberScrollState())
+    ) {
+        TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = WaColors.TopBar),
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali", tint = WaColors.TextPrimary)
+                }
+            },
+            title = { Text("GB Privasi & Keamanan", color = WaColors.TextPrimary) }
+        )
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            PrivacyToggle("Ghost Mode", "Blokir centang biru, played & typing", privacy.ghostMode) {
                 EngineHolder.updatePrivacy(privacy.copy(ghostMode = it))
             }
-            PrivacyToggle("Anti-Delete Pesan", privacy.antiDelete) {
+            PrivacyToggle("Anti-Delete Pesan & Status", "Simpan lokal pesan/status yang dihapus", privacy.antiDelete) {
                 EngineHolder.updatePrivacy(privacy.copy(antiDelete = it))
             }
-            PrivacyToggle("View-Once Saver (Simpan foto/video 1x lihat)", privacy.viewOnceSaver) {
+            PrivacyToggle("View-Once Saver", "Simpan foto/video sekali lihat", privacy.viewOnceSaver) {
                 EngineHolder.updatePrivacy(privacy.copy(viewOnceSaver = it))
             }
-            PrivacyToggle("Android Pairing Mode (Untuk kunci View-Once)", privacy.androidPairingMode) {
+            PrivacyToggle("Android Pairing Mode", "Profil ANDROID_PHONE untuk kunci View-Once", privacy.androidPairingMode) {
                 EngineHolder.updatePrivacy(privacy.copy(androidPairingMode = it))
             }
-            PrivacyToggle("Freeze Last Seen", privacy.freezeLastSeen) {
+            PrivacyToggle("Freeze Last Seen", "Bekukan status online/last seen", privacy.freezeLastSeen) {
                 EngineHolder.updatePrivacy(privacy.copy(freezeLastSeen = it))
             }
 
-            HorizontalDivider(color = Color(0xFF1F1F24))
-            Text("App Lock (PIN)", fontWeight = FontWeight.Bold, color = TextPrimary)
+            HorizontalDivider(color = WaColors.Divider)
+            Text("App Lock (PIN)", fontWeight = FontWeight.Bold, color = WaColors.WaGreen)
             OutlinedTextField(
                 value = newPin,
                 onValueChange = { newPin = it },
                 label = { Text("Setel PIN Baru (4-6 digit)") },
+                visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -508,52 +588,41 @@ private fun PrivacySettingsScreen(pinManager: PinLockManager, onBack: () -> Unit
                             pinManager.setPin(newPin)
                             hasPin = true
                             newPin = ""
+                            pinStatus = "PIN disimpan"
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonAccent)
-                ) {
-                    Text("Simpan PIN")
-                }
+                    colors = ButtonDefaults.buttonColors(containerColor = WaColors.WaGreen)
+                ) { Text("Simpan PIN", color = Color.Black) }
                 if (hasPin) {
                     OutlinedButton(onClick = {
                         pinManager.clearPin()
                         hasPin = false
-                    }) {
-                        Text("Hapus PIN")
-                    }
+                        pinStatus = "PIN dinonaktifkan"
+                    }) { Text("Hapus PIN", color = WaColors.TextPrimary) }
                 }
             }
+            if (pinStatus.isNotEmpty()) Text(pinStatus, color = WaColors.WaGreen, fontSize = 13.sp)
         }
     }
 }
 
 @Composable
-private fun PrivacyToggle(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(label, color = TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedTrackColor = CrimsonAccent)
-        )
-    }
-}
-
-private fun generateQrBitmap(content: String, size: Int = 512): Bitmap? {
-    return try {
-        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size)
-        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565)
-        for (x in 0 until size) {
-            for (y in 0 until size) {
-                bmp.setPixel(x, y, if (matrix[x, y]) AndroidColor.BLACK else AndroidColor.WHITE)
+fun PrivacyToggle(title: String, subtitle: String, checked: Boolean, onChanged: (Boolean) -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = WaColors.SurfaceCard)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold, color = WaColors.TextPrimary)
+                Text(subtitle, fontSize = 12.sp, color = WaColors.TextSecondary)
             }
+            Switch(
+                checked = checked,
+                onCheckedChange = onChanged,
+                colors = SwitchDefaults.colors(checkedThumbColor = WaColors.WaGreen, checkedTrackColor = WaColors.ChipSelected)
+            )
         }
-        bmp
-    } catch (_: Exception) {
-        null
     }
 }
