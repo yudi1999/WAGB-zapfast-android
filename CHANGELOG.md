@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0] - 2026-12-07
+- **Added:** Sinkronisasi riwayat chat (`HistorySync`), nama kontak (`ContactUpdate`), dan resolusi `@lid` ke nama/nomor asli.
+- **Added:** Rombak total UI menjadi WhatsApp Dark Mode (`#0B141A` / `#005C4B` / `#1F2C34`) dengan Avatar, jam, unread badge, Search, Filter Chips (`Semua`, `Belum Dibaca`, `Grup`), Bottom Nav (`Chat`, `Pembaruan`, `GB Tools`), dan FAB (`+`) chat nomor baru.
+- **Added:** Preview foto & View-Once langsung di dalam bubble, Inline Translate, Forward tanpa tag `Forwarded`, Quick Reply `/shortcut`, Auto-Reply (cooldown 5 menit), dan Status (Anonymous View + Anti-Delete Status).
+- **Added:** Auto-skip layar pairing jika sesi sudah tersimpan.
+- **Status:** Build hijau (`v0.1.0-mvp-7`, 49 MB), signed APK siap install (bisa langsung timpa versi sebelumnya).
+
 ## [0.1.0-mvp] - 2026-12-07
 - **Added:** Core engine Rust (`zapfast_core`) dengan `whatsapp-rust` + UniFFI + SQLite lokal.
 - **Added:** Fitur privasi & keamanan Fase 1: Ghost Mode, Freeze Last Seen, Anti-Delete pesan, View-Once Saver (`ANDROID_PHONE` pairing mode), dan App Lock (PIN SHA-256).
