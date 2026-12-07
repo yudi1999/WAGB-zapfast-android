@@ -8,6 +8,8 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -62,9 +64,12 @@ jobs:
         working-directory: android
         run: gradle assembleRelease --no-daemon
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: zapfast-android-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v0.1.0-mvp-${{ github.run_number }}"
+          cp android/app/build/outputs/apk/release/app-release.apk "zapfast-android-${TAG}.apk"
+          gh release create "$TAG" "zapfast-android-${TAG}.apk" \
+            --title "ZapFast Android ${TAG}" \
+            --notes "Automated signed release APK build."
