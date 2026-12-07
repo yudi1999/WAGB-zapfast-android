@@ -237,6 +237,9 @@ object EngineHolder : EngineCallback {
 
     override fun onLoggedOut(reason: String) {
         _isConnected.value = false
+        _hasSession.value = false
+        _qrCode.value = null
+        _pairingCode.value = null
         _connectionState.value = reason
     }
 

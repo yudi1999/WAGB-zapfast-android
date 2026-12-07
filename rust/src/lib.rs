@@ -259,9 +259,17 @@ impl ZapFastEngine {
             });
 
             let cb_out = cb_slot.clone();
+            let dir_out = data_dir.clone();
+            let client_out = client_slot.clone();
             builder = builder.on_logged_out(move |_info| {
                 let cb_out = cb_out.clone();
+                let dir_out = dir_out.clone();
+                let client_out = client_out.clone();
                 async move {
+                    *client_out.lock().unwrap() = None;
+                    let _ = std::fs::remove_file(dir_out.join("whatsapp_session.db"));
+                    let _ = std::fs::remove_file(dir_out.join("whatsapp_session.db-wal"));
+                    let _ = std::fs::remove_file(dir_out.join("whatsapp_session.db-shm"));
                     if let Some(cb) = cb_out.lock().unwrap().as_ref() {
                         cb.on_logged_out("Sesi terputus / logout".to_string());
                     }
@@ -549,6 +557,9 @@ impl ZapFastEngine {
                     if let Err(e) = store_msg.upsert_message(&record) {
                         error!("Failed to store message: {e}");
                     } else {
+                        if !is_from_me && !chat_jid.ends_with("@g.us") && !sender_name.trim().is_empty() {
+                            store_msg.upsert_contact_name(&chat_jid, sender_name.trim());
+                        }
                         if !is_from_me && !cfg.ghost_mode && cfg.read_on_reply {
                             store_msg.add_pending_read(&chat_jid, &record.id);
                         }

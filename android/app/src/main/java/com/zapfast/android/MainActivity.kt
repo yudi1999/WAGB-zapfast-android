@@ -285,6 +285,29 @@ fun WhatsAppHomeScreen(onOpenSettings: () -> Unit) {
             when (selectedTab) {
                 0 -> {
                     Column(Modifier.fillMaxSize()) {
+                        if (!isConnected) {
+                            Surface(
+                                color = WaColors.Crimson.copy(alpha = 0.18f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { EngineHolder.logout() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "$connState — Ketuk di sini untuk Login / QR Ulang",
+                                        color = Color(0xFFFF8A80),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(Icons.Default.QrCode2, contentDescription = null, tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
